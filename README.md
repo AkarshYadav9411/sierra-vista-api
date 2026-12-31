@@ -1,8 +1,18 @@
 # Sierra Vista | Golden record service
 
-[Live admin](https://sierra-vista-api.onrender.com/) · [OpenAPI](https://sierra-vista-api.onrender.com/docs) · [Health](https://sierra-vista-api.onrender.com/health) · [Readiness](https://sierra-vista-api.onrender.com/ready)
+[Today's 20](https://sierra-vista-api.onrender.com/today) · [Live admin](https://sierra-vista-api.onrender.com/) · [OpenAPI](https://sierra-vista-api.onrender.com/docs) · [Health](https://sierra-vista-api.onrender.com/health) · [Readiness](https://sierra-vista-api.onrender.com/ready)
 
 FastAPI accepts incremental JSON exports and builds a tenant-specific member record from multiple source keys. PostgreSQL stores the event history, current records, aliases and import receipts. This evaluation deployment is for synthetic input only.
+
+## Stage 3 · Today's 20
+
+Open [Today's 20](https://sierra-vista-api.onrender.com/today) and click **Try 25 sample records**. This creates a fresh sandbox with 24 eligible members and one opt-out. The queue shows the first 20 eligible calls. Toggle **Deadline boost (+8)** to compare scores. Switch **Today's 20** off to hide the queue, then on to restore it. Both switches apply immediately to that sandbox. The **Admin** and **Today's 20** navigation links share the active session.
+
+**Ranking.** The original list orders by risk and number of open gaps. Four points per risk level plus one per open gap preserves that order because there are only three measures. Risk levels range from 1 (Low) to 4 (Very High), with missing risk scored 0. After eligibility and optional manager and gap filters, the database awards eight points once per member, sorts by total score, then base score, oldest contact (missing first) and stable internal key, and takes at most 20. Scores are computed on read. No calls are placed and no records are reserved.
+
+**Deadline assumption.** The files have no measure-year field. Use December 31 of the golden record's snapshot year and today's date in America/Los_Angeles. December 1 is exactly 30 days away and earns zero. December 2 through 31 earns +8. An expired year earns zero. When every member has the same deadline, scores can change without changing order. Mixed years can change who makes the cut. A stale snapshot or a different reporting calendar could misrank a member. Confirm the calendar before production.
+
+**Rollback.** The new routes in `main.py` use a separate ranking query in `storage.py`. Both flags default on. POST `{"boost_enabled":false}` to `/v1/today/settings` for the original order or `{"today_enabled":false}` to disable the queue (404). Send true to restore either. Supply the tenant bearer token and, for the persistent tenant only, the owner key in X-API-Key. GET the same route to inspect the current settings. Changes persist in the tenant's PostgreSQL settings row. Neither switch changes `/v1/search` or `/v1/outreach`. The new table is additive, so the previous build at `645d30e` can run without dropping it.
 
 ## Why these choices
 
@@ -70,6 +80,10 @@ The upstream GET endpoints describe vendor inputs. This service ingests the expo
 | POST | `/v1/member` | Resolve a source and member_key to the current golden record |
 | POST | `/v1/search` | Optional care_manager, open_gap, outreach_only, review_only, limit and offset |
 | POST | `/v1/outreach` | Enforce eligibility even when the request tries to disable filtering |
+| GET | `/today` | Public page shell. Member rows require an active tenant session |
+| POST | `/v1/today` | Optional care_manager and open_gap in the body. Returns Pacific date, switches and up to 20 ranked member records with deadline, base score, boost and priority |
+| GET, POST | `/v1/today/settings` | Read or update one or both tenant switches |
+| POST | `/v1/today/example` | Generate 25 records in a new empty sandbox |
 | POST | `/v1/outcomes` | Record member_key, last_contact_at and last_contact_outcome using the source header |
 | POST | `/v1/bookmarks`, `/v1/bookmarks/resolve` | Create a stable opaque reference from a lookup and resolve it under the same tenant |
 | POST | `/v1/history` | Up to 100 recent event types, source labels and times across linked aliases |
@@ -91,7 +105,9 @@ All data routes require an expiring bearer token. Only the server decides the te
 
 The local Docker run processed 115 distinct keys and eight claims. Only 65 phones were distinct. There were 15 missing contact dates and 13 opt-outs, including nine with a channel enabled. Three candidate pairs met the match rule, yielding 112 golden records. These are inferred matches without verified ground truth. Four gaps closed and 98 records qualified for outreach. No rows were rejected. Reverse-order ingestion and replay gave identical results.
 
-The 18 PostgreSQL tests include concurrent replay, tenant boundaries, expiry, rollback, eligibility, priority, bookmarks and late claims. Warm sequential reads measured 16.66 ms p95 locally over 200 requests. From the test laptop, 40 hosted reads on generated data measured 363.12 ms p95 end to end and 11.66 ms inside the app. The 200 ms end-to-end target remains unmet on that network path. These measurements do not establish performance at production scale.
+The 29 PostgreSQL tests include concurrent replay, tenant boundaries, expiry, rollback, eligibility, priority, bookmarks and late claims. Stage 3 adds 11 cases including 30 and 29 days, December 31, rollover, mixed-year ranking across the cutoff, consent and independent switches. Run just these with `python -m pytest -q -k "today or deadline or boost or persistent_flags"`.
+
+Stage 2 warm sequential reads measured 16.66 ms p95 locally over 200 requests. From the test laptop, 40 hosted reads on generated data measured 363.12 ms p95 end to end and 11.66 ms inside the app. The 200 ms end-to-end target remains unmet on that network path. These measurements do not establish performance at production scale.
 
 **Cut list.** Live feed scheduling, streaming, advanced fuzzy matching, a human review UI, per-user roles, full field-level decision history and production load testing are deferred. The deployment accepts incremental files but cannot guarantee the morning freshness SLA. The admin page shows counts and last ingest only.
 
@@ -106,3 +122,5 @@ PostgreSQL gives transactional uniqueness, constraints and indexed lookups. It c
 ## AI usage note
 
 I used ChatGPT to structure the kickoff questions. I supplied the stakeholder requirements, chose PostgreSQL and set the consent rules and scope for v1. Codex inspected the exports, implemented the backend, wrote the tests and documentation, deployed the service and measured performance. The first AI-generated parser expected flat rows with a due date. It failed on the first supplied member record. Codex replaced it with a parser that reads the paginated response and uses the page's snapshot date.
+
+For Stage 3, Codex interpreted the brief, proposed the calendar and score assumptions, implemented the queue and switches, tested the changes and drafted the change note.
