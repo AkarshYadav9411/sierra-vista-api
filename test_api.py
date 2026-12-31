@@ -2,6 +2,7 @@
 
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
@@ -307,3 +308,113 @@ def test_conflicting_channel_permissions(api, auth):
     send(api, auth, page(m, day="04"))
     assert not read(api, auth, m).json()["contact_prefs"]["phone"]
     assert not search(api, auth)
+
+
+TODAY = "/v1/today"
+SETTINGS = TODAY + "/settings"
+
+
+def calls(api, auth, **filters):
+    result = api.post(TODAY, headers=auth, json=filters)
+    assert result.status_code == 200
+    return result.json()["members"]
+
+
+@pytest.mark.parametrize(
+    "day, expected",
+    [
+        ("2026-11-30", 0),
+        ("2026-12-01", 0),
+        ("2026-12-02", 8),
+        ("2026-12-31", 8),
+        ("2027-01-01", 0),
+    ],
+)
+def test_deadline_boundary(api, auth, monkeypatch, day, expected):
+    monkeypatch.setattr("storage.pacific_day", lambda db: date.fromisoformat(day))
+    send(api, auth, page(member(open_gaps=["EED", "CBP", "GSD"])))
+    (row,) = calls(api, auth)
+    assert row["deadline"] == "2026-12-31"
+    assert row["base_score"] == 15
+    assert row["deadline_boost"] == expected
+    assert row["priority"] == 15 + expected
+
+
+def test_boost_before_limit_and_no_change_to_existing_lists(api, auth, monkeypatch):
+    monkeypatch.setattr("storage.pacific_day", lambda db: date(2026, 12, 2))
+    older = [member(risk_level="High") for _ in range(21)]
+    send(api, auth, dict(page(*older), snapshot_date="2025-12-10"))
+    current = member(risk_level="Moderate", care_manager="second", open_gaps=["EED"])
+    send(api, auth, page(current))
+    original = search(api, auth)
+    assert len(original) == 20 and current["member_key"] not in [
+        m["member_key"] for m in original
+    ]
+    boosted = calls(api, auth)
+    assert len(boosted) == 20
+    assert boosted[0]["member"]["member_key"] == current["member_key"]
+    assert boosted[0]["priority"] == 17
+    assert calls(api, auth, care_manager="second", open_gap="EED") == boosted[:1]
+    assert not calls(api, auth, care_manager="team", open_gap="EED")
+    assert api.post(SETTINGS, headers=auth, json={"boost_enabled": False}).is_success
+    plain = calls(api, auth)
+    assert [r["member"] for r in plain] == original
+    assert all(r["deadline_boost"] == 0 for r in plain)
+    assert search(api, auth) == original
+    assert api.post("/v1/outreach", headers=auth, json={}).json()["members"] == original
+
+
+def test_today_flags_are_independent_and_tenant_scoped(api, auth):
+    other = login(api)
+    send(api, auth, page(member()))
+    assert not calls(api, other)
+    assert api.get(SETTINGS).status_code == api.post(TODAY, json={}).status_code == 401
+    assert (
+        api.post(SETTINGS, headers=auth, json={"today_enabled": "false"}).status_code
+        == 422
+    )
+    for flag in ("boost_enabled", "today_enabled"):
+        assert api.post(SETTINGS, headers=auth, json={flag: False}).status_code == 200
+    assert api.post(TODAY, headers=auth, json={}).status_code == 404
+    assert len(search(api, auth)) == 1
+    assert api.get(SETTINGS, headers=other).json() == {
+        "today_enabled": True,
+        "boost_enabled": True,
+    }
+    assert (
+        api.post(SETTINGS, headers=auth, json={"today_enabled": True}).json()[
+            "boost_enabled"
+        ]
+        is False
+    )
+    assert len(calls(api, auth)) == 1
+
+
+def test_today_consent_review_and_ties(api, auth):
+    allowed = [member(), member(last_contact_at="2026-01-01T00:00:00Z"), member()]
+    send(
+        api,
+        auth,
+        page(
+            *allowed,
+            member(deceased_date="2026-01-01"),
+            member(contact_prefs={"do_not_contact": True, "phone": True}),
+            member(open_gaps=[]),
+            member(first_name=None),
+        ),
+    )
+    rows = calls(api, auth)
+    assert len(rows) == 3
+    assert [r["member"] for r in rows] == search(api, auth)
+    assert rows[-1]["member"]["last_contact_at"] is not None
+    assert (
+        api.post(TODAY, headers=auth, json={"outreach_only": False}).status_code == 422
+    )
+
+
+def test_today_example(api, auth):
+    assert api.get("/today").status_code == 200
+    assert api.post(TODAY + "/example", headers=auth, json={}).json()["inserted"] == 25
+    assert status(api, auth)["eligible"] == 24
+    assert len(calls(api, auth)) == 20
+    assert api.post(TODAY + "/example", headers=auth, json={}).status_code == 409

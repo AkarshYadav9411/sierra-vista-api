@@ -3,9 +3,9 @@
 from secrets import token_hex
 
 
-def sample():
+def sample(count=10):
     rows = []
-    for i in range(10):
+    for i in range(count):
         label = token_hex(8)
         rows.append(
             dict(

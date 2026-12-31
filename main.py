@@ -100,6 +100,7 @@ def scope(
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/admin", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/today", response_class=HTMLResponse, include_in_schema=False)
 def admin():
     return Path(__file__).with_name("admin.html").read_text(encoding="utf8")
 
@@ -163,9 +164,12 @@ class Lookup(Model):
     member_key: Text
 
 
-class Search(Model):
+class Filters(Model):
     care_manager: Text | None = None
     open_gap: Literal["CBP", "GSD", "EED"] | None = None
+
+
+class Search(Filters):
     outreach_only: bool = True
     review_only: bool = False
     limit: int = Field(20, ge=1, le=100)
@@ -193,6 +197,68 @@ def outreach(request: Request, query: Search, tenant=Depends(scope)):
         return storage.search(
             db, tenant, query.model_copy(update={"outreach_only": True})
         )
+
+
+class TodaySettings(Model):
+    today_enabled: bool | None = None
+    boost_enabled: bool | None = None
+
+
+@app.get("/v1/today/settings")
+def today_settings(request: Request, tenant=Depends(scope)):
+    with request.app.state.pool.connection() as db:
+        return storage.today_settings(db, tenant)
+
+
+@app.post("/v1/today/settings")
+def configure_today(
+    request: Request,
+    settings: TodaySettings,
+    tenant=Depends(scope),
+    x_api_key: str | None = Header(None),
+):
+    """Update one or both switches for this tenant. Persistent changes need the server key."""
+    if not settings.model_dump(exclude_none=True):
+        raise HTTPException(422, "Provide at least one switch")
+    if tenant == "sierra" and (
+        not x_api_key
+        or not os.getenv("API_KEY")
+        or not secrets.compare_digest(
+            x_api_key.encode(), os.environ["API_KEY"].encode()
+        )
+    ):
+        raise HTTPException(403, "Owner key required")
+    with request.app.state.pool.connection() as db:
+        return storage.configure_today(db, tenant, settings)
+
+
+@app.post("/v1/today")
+def today(request: Request, query: Filters = Filters(), tenant=Depends(scope)):
+    """Top 20 eligible calls by Pacific date, with +8 at 0–29 days to year-end."""
+    with request.app.state.pool.connection() as db:
+        return storage.today(db, tenant, query)
+
+
+@app.post("/v1/today/example")
+def today_example(request: Request, tenant=Depends(scope)):
+    """Generate a full queue in an empty sandbox only."""
+    if tenant == "sierra":
+        raise HTTPException(403, "Sandbox only")
+    with request.app.state.pool.connection() as db:
+        db.execute("SELECT tenant FROM tenants WHERE tenant=%s FOR UPDATE", (tenant,))
+        if db.execute(
+            "SELECT 1 FROM receipts WHERE tenant=%s LIMIT 1", (tenant,)
+        ).fetchone():
+            raise HTTPException(409, "Use a fresh sandbox")
+        doc = sample(25)[0]
+        doc["snapshot_date"] = storage.pacific_day(db).isoformat()
+        for i, row in enumerate(doc["data"]):
+            row["risk_level"] = ("Low", "Moderate", "High", "Very High")[i % 4]
+            row["open_gaps"] = ["CBP", "GSD", "EED"][: 1 + i % 3]
+            row["first_name"] = "Example"
+            row["last_name"] = f"Caller {i + 1:02d}"
+            row["preferred_language"] = "en" if i % 4 else "es"
+        return storage.ingest(db, tenant, "demo", doc)
 
 
 @app.post("/v1/demo")

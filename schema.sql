@@ -1,6 +1,11 @@
 CREATE TABLE IF NOT EXISTS tenants (
   tenant text PRIMARY KEY, expires timestamptz, last_ingest timestamptz
 );
+CREATE TABLE IF NOT EXISTS today_settings (
+  tenant text PRIMARY KEY REFERENCES tenants ON DELETE CASCADE,
+  today_enabled boolean NOT NULL DEFAULT true,
+  boost_enabled boolean NOT NULL DEFAULT true
+);
 CREATE TABLE IF NOT EXISTS sessions (
   digest text PRIMARY KEY, tenant text REFERENCES tenants ON DELETE CASCADE,
   expires timestamptz NOT NULL

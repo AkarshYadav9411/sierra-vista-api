@@ -249,6 +249,75 @@ def search(db, tenant, q):
     )
 
 
+def today_settings(db, tenant):
+    return db.execute(
+        "SELECT today_enabled, boost_enabled FROM today_settings WHERE tenant=%s",
+        (tenant,),
+    ).fetchone() or {"today_enabled": True, "boost_enabled": True}
+
+
+def configure_today(db, tenant, settings):
+    # Partial changes must not undo concurrent changes to the other switch.
+    return db.execute(
+        """INSERT INTO today_settings AS s (tenant,today_enabled,boost_enabled)
+           VALUES (%s,coalesce(%s,true),coalesce(%s,true))
+           ON CONFLICT (tenant) DO UPDATE SET
+             today_enabled=coalesce(%s,s.today_enabled),
+             boost_enabled=coalesce(%s,s.boost_enabled)
+           RETURNING today_enabled,boost_enabled""",
+        (
+            tenant,
+            settings.today_enabled,
+            settings.boost_enabled,
+            settings.today_enabled,
+            settings.boost_enabled,
+        ),
+    ).fetchone()
+
+
+def pacific_day(db):
+    return db.execute(
+        "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'America/Los_Angeles')::date AS day"
+    ).fetchone()["day"]
+
+
+def today(db, tenant, query):
+    settings = today_settings(db, tenant)
+    if not settings["today_enabled"]:
+        raise HTTPException(404, "Today's 20 is disabled")
+    day = pacific_day(db)
+    # One row per eligible golden record. Rank the full pool BEFORE the cap.
+    # Four points per risk step dominates all three possible gap counts.
+    rows = db.execute(
+        """WITH candidates AS (
+             SELECT record, gid, last_contact,
+                    4 * risk + cardinality(gaps) AS base_score,
+                    make_date(left(record->>'snapshot_date',4)::int,12,31) AS deadline
+             FROM golden
+             WHERE tenant=%(tenant)s AND eligible
+               AND (%(manager)s::text IS NULL OR manager=%(manager)s)
+               AND (%(gap)s::text IS NULL OR %(gap)s=ANY(gaps))
+           ), weighted AS (
+             SELECT *, CASE WHEN %(boost)s AND deadline - %(day)s BETWEEN 0 AND 29
+                            THEN 8 ELSE 0 END AS deadline_boost
+             FROM candidates
+           )
+           SELECT record AS member, base_score, deadline, deadline_boost,
+                  base_score + deadline_boost AS priority
+           FROM weighted
+           ORDER BY priority DESC, base_score DESC, last_contact ASC NULLS FIRST, gid
+           LIMIT 20""",
+        dict(
+            tenant=tenant,
+            manager=query.care_manager,
+            gap=query.open_gap,
+            boost=settings["boost_enabled"],
+            day=day,
+        ),
+    ).fetchall()
+    return dict(as_of=day, members=rows, **settings)
+
+
 def status(db, tenant):
     return db.execute(
         """SELECT last_ingest,
