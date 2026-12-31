@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: sierra-vista-api
+    runtime: docker
+    region: oregon
+    plan: free
+    healthCheckPath: /ready
+    envVars:
+      - key: API_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: sierra-vista-db
+          property: connectionString
+databases:
+  - name: sierra-vista-db
+    region: oregon
+    plan: free
+    ipAllowList: []
