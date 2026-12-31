@@ -14,6 +14,8 @@ On a shared workstation, a bookmarked member should still require a fresh sign-i
 
 ## Verify in a browser
 
+The free Render instance sleeps after 15 idle minutes. If the first visit returns a 502, wait about a minute and reload [the admin page](https://sierra-vista-api.onrender.com/). The [hourly check](.github/workflows/render-heartbeat.yml) retries the read-only readiness endpoint during startup. The service can still sleep between checks.
+
 1. Open the [admin page](https://sierra-vista-api.onrender.com/) and choose **Run demo**. A fresh sandbox generates ten members and one claim. Expect nine eligible members, one closed gap and zero additional events on replay. The free instance may need time to wake up.
 2. To check the assignment files locally, open the local admin page after setup and click **Start sandbox**. Select all five member pages, recent claims and metadata together. Click **Import files**, then import the same selection again. The second pass should add zero events.
 3. To test the API directly, open **API docs**, execute POST `/v1/session` with the optional key omitted, then paste the returned access token into **Authorize**. This is a separate empty sandbox. Execute POST `/v1/demo` with an empty object and POST `/v1/search` with `{}`. Use a returned source and member_key in the **body** of POST `/v1/member`.

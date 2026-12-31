@@ -1,0 +1,31 @@
+name: Render readiness
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/render-heartbeat.yml']
+
+permissions: {}
+
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the service and PostgreSQL
+        shell: bash
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if curl -fsS --connect-timeout 10 --max-time 75 \
+                https://sierra-vista-api.onrender.com/ready |
+                jq -e '.status == "ready"' > /dev/null; then
+              echo "Ready on attempt $attempt"
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep 15; fi
+          done
+          echo "::error::Readiness check failed after three attempts"
+          exit 1
