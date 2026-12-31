@@ -19,133 +19,167 @@ from merge import Model, Source, Text, digest
 
 @asynccontextmanager
 async def lifespan(app):
-    app.state.pool=await run_in_threadpool(storage.start)
+    app.state.pool = await run_in_threadpool(storage.start)
     try:
         yield
     finally:
         app.state.pool.close()
 
 
-app=FastAPI(title="Sierra Vista · Member API",version="1.0.0", lifespan=lifespan,
- description="Synthetic data only. POST /v1/session for an isolated 15-minute sandbox. Paste its access_token in Authorize.")
+app = FastAPI(
+    title="Sierra Vista · Member API",
+    version="1.0.0",
+    lifespan=lifespan,
+    description="Synthetic data only. POST /v1/session for an isolated 15-minute sandbox. Paste its access_token in Authorize.",
+)
 
 
 @app.middleware("http")
-async def audit(request:Request,call_next):
-    start=time.perf_counter()
+async def audit(request: Request, call_next):
+    start = time.perf_counter()
     try:
         if request.url.query:
             raise ValueError
-        if request.method=="POST":
-            if int(request.headers.get("content-length","0"))>1048576:
-                return JSONResponse({"detail":"Maximum 1 MiB"},413)
-            if "transfer-encoding" in request.headers or "content-length" not in request.headers:
-                return JSONResponse({"detail":"Content-Length required"},411)
-        response=await call_next(request)
+        if request.method == "POST":
+            if int(request.headers.get("content-length", "0")) > 1048576:
+                return JSONResponse({"detail": "Maximum 1 MiB"}, 413)
+            if (
+                "transfer-encoding" in request.headers
+                or "content-length" not in request.headers
+            ):
+                return JSONResponse({"detail": "Content-Length required"}, 411)
+        response = await call_next(request)
     except ValueError:
-        response=JSONResponse({"detail":"Use JSON body fields only"},400)
+        response = JSONResponse({"detail": "Use JSON body fields only"}, 400)
     except Exception:
-        response=JSONResponse({"detail":"Service unavailable"},503)
-    response.headers["Cache-Control"]="no-store"
-    response.headers["Referrer-Policy"]="no-referrer"
-    response.headers["X-Content-Type-Options"]="nosniff"
-    route=getattr(request.scope.get("route"),"name","unknown")
-    print(json.dumps(dict(route=route,status=response.status_code,
-                          ms=round(1000*(time.perf_counter()-start),2))),flush=True)
+        response = JSONResponse({"detail": "Service unavailable"}, 503)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    route = getattr(request.scope.get("route"), "name", "unknown")
+    print(
+        json.dumps(
+            dict(
+                route=route,
+                status=response.status_code,
+                ms=round(1000 * (time.perf_counter() - start), 2),
+            )
+        ),
+        flush=True,
+    )
     return response
 
 
 @app.exception_handler(RequestValidationError)
-async def validation(request,exc):
-    return JSONResponse({"detail":"Invalid request fields"},422)
+async def validation(request, exc):
+    return JSONResponse({"detail": "Invalid request fields"}, 422)
 
 
-def scope(request:Request,auth:HTTPAuthorizationCredentials|None=Depends(HTTPBearer(auto_error=False))):
+def scope(
+    request: Request,
+    auth: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)),
+):
     if auth:
         with request.app.state.pool.connection() as db:
-            session=db.execute("SELECT tenant FROM sessions WHERE digest=%s AND expires>now()",
-                               (digest(auth.credentials),)).fetchone()
+            session = db.execute(
+                "SELECT tenant FROM sessions WHERE digest=%s AND expires>now()",
+                (digest(auth.credentials),),
+            ).fetchone()
             if session:
                 return session["tenant"]
-    raise HTTPException(401,"Session missing or expired")
+    raise HTTPException(401, "Session missing or expired")
 
 
-@app.get("/",response_class=HTMLResponse,include_in_schema=False)
-@app.get("/admin",response_class=HTMLResponse,include_in_schema=False)
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/admin", response_class=HTMLResponse, include_in_schema=False)
 def admin():
     return Path(__file__).with_name("admin.html").read_text(encoding="utf8")
 
 
 @app.get("/health")
 def health():
-    return {"status":"ok"}
+    return {"status": "ok"}
 
 
 @app.get("/ready")
-def ready(request:Request):
+def ready(request: Request):
     with request.app.state.pool.connection() as db:
         db.execute("SELECT gid FROM golden LIMIT 0")
-    return {"status":"ready"}
+    return {"status": "ready"}
 
 
 @app.post("/v1/session")
-def session(request:Request,x_api_key:str|None=Header(None)):
+def session(request: Request, x_api_key: str | None = Header(None)):
     """Omit the key for a new private sandbox. The server key grants the persistent tenant."""
-    key=os.getenv("API_KEY")
-    if x_api_key is not None and (not key or not secrets.compare_digest(key.encode(),x_api_key.encode())):
-        raise HTTPException(401,"Invalid key")
+    key = os.getenv("API_KEY")
+    if x_api_key is not None and (
+        not key or not secrets.compare_digest(key.encode(), x_api_key.encode())
+    ):
+        raise HTTPException(401, "Invalid key")
     with request.app.state.pool.connection() as db:
-        return storage.issue(db,x_api_key is not None)
+        return storage.issue(db, x_api_key is not None)
 
 
 @app.get("/v1/status")
-def status(request:Request,tenant=Depends(scope)):
+def status(request: Request, tenant=Depends(scope)):
     with request.app.state.pool.connection() as db:
-        return storage.status(db,tenant)
+        return storage.status(db, tenant)
 
 
 @app.post("/v1/ingest")
-def ingest(request:Request,doc:dict,tenant=Depends(scope),x_source:Source=Header("atlasyn")):
+def ingest(
+    request: Request,
+    doc: dict,
+    tenant=Depends(scope),
+    x_source: Source = Header("atlasyn"),
+):
     """Post one unmodified member page, claims envelope or v1 field dictionary."""
     with request.app.state.pool.connection() as db:
-        return storage.ingest(db,tenant,x_source,doc)
+        return storage.ingest(db, tenant, x_source, doc)
 
 
 @app.post("/v1/outcomes")
-def outcomes(request:Request,doc:dict,tenant=Depends(scope),x_source:Source=Header("atlasyn")):
+def outcomes(
+    request: Request,
+    doc: dict,
+    tenant=Depends(scope),
+    x_source: Source = Header("atlasyn"),
+):
     """Record member_key, last_contact_at (offset required) and last_contact_outcome."""
     with request.app.state.pool.connection() as db:
-        return storage.ingest(db,tenant,x_source,doc,outcome=True)
+        return storage.ingest(db, tenant, x_source, doc, outcome=True)
 
 
 class Lookup(Model):
-    source: Source="atlasyn"
+    source: Source = "atlasyn"
     member_key: Text
 
 
 class Search(Model):
-    care_manager: Text|None=None
-    open_gap: Literal["CBP","GSD","EED"]|None=None
-    outreach_only: bool=True
-    review_only: bool=False
-    limit: int=Field(20,ge=1,le=100)
-    offset: int=Field(0,ge=0,le=5000000)
+    care_manager: Text | None = None
+    open_gap: Literal["CBP", "GSD", "EED"] | None = None
+    outreach_only: bool = True
+    review_only: bool = False
+    limit: int = Field(20, ge=1, le=100)
+    offset: int = Field(0, ge=0, le=5000000)
 
 
 @app.post("/v1/member")
-def member(request:Request,query:Lookup,tenant=Depends(scope)):
+def member(request: Request, query: Lookup, tenant=Depends(scope)):
     with request.app.state.pool.connection() as db:
-        return storage.lookup(db,tenant,query.source,query.member_key)
+        return storage.lookup(db, tenant, query.source, query.member_key)
 
 
 @app.post("/v1/search")
-def search(request:Request,query:Search,tenant=Depends(scope)):
+def search(request: Request, query: Search, tenant=Depends(scope)):
     """Prioritised by default. Set outreach_only false for all records or review."""
     with request.app.state.pool.connection() as db:
-        return storage.search(db,tenant,query)
+        return storage.search(db, tenant, query)
 
 
 @app.post("/v1/outreach")
-def outreach(request:Request,query:Search,tenant=Depends(scope)):
+def outreach(request: Request, query: Search, tenant=Depends(scope)):
     with request.app.state.pool.connection() as db:
-        return storage.search(db,tenant,query.model_copy(update={"outreach_only":True}))
+        return storage.search(
+            db, tenant, query.model_copy(update={"outreach_only": True})
+        )
