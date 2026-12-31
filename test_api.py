@@ -233,3 +233,26 @@ def test_outcome_replay(api, auth):
             == 1 - i
         )
     assert read(api, auth, m).json()["last_contact_outcome"] == "connected"
+
+
+def test_bookmarks(api, auth):
+    row = member()
+    send(api, auth, page(row))
+    ref = api.post(
+        "/v1/bookmarks", headers=auth, json={"member_key": row["member_key"]}
+    ).json()
+    assert "reference" in ref
+    endpoint = "/v1/bookmarks/resolve"
+    assert api.post(endpoint, headers=login(api), json=ref).status_code == 404
+    assert (
+        api.post(endpoint, headers=auth, json=ref).json() == read(api, auth, row).json()
+    )
+
+
+def test_demo(api, auth):
+    assert api.post("/v1/demo", headers=auth, json={}).json()["replay_verified"]
+    assert status(api, auth)["eligible"] == 9
+    assert api.post("/v1/demo", headers=auth, json={}).status_code == 409
+    assert (
+        api.post("/v1/ingest", headers=auth, content=b"x" * 1048577).status_code == 413
+    )

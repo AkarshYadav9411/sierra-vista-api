@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 
 import storage
 from merge import Model, Source, Text, digest
+from sample import sample
 
 
 @asynccontextmanager
@@ -50,9 +51,15 @@ async def audit(request: Request, call_next):
                 return JSONResponse({"detail": "Content-Length required"}, 411)
         response = await call_next(request)
     except ValueError:
-        response = JSONResponse({"detail": "Use JSON body fields only"}, 400)
-    except Exception:
+        response = JSONResponse(
+            {"detail": "Invalid input. Use JSON body fields only"}, 400
+        )
+    except Exception as exc:
+        print(json.dumps({"error_type": type(exc).__name__}), flush=True)
         response = JSONResponse({"detail": "Service unavailable"}, 503)
+    response.headers["Server-Timing"] = (
+        f"app;dur={1000 * (time.perf_counter() - start):.2f}"
+    )
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -174,6 +181,8 @@ def member(request: Request, query: Lookup, tenant=Depends(scope)):
 def search(request: Request, query: Search, tenant=Depends(scope)):
     """Prioritised by default. Set outreach_only false for all records or review."""
     with request.app.state.pool.connection() as db:
+        if query.review_only:
+            query = query.model_copy(update={"outreach_only": False})
         return storage.search(db, tenant, query)
 
 
@@ -183,3 +192,57 @@ def outreach(request: Request, query: Search, tenant=Depends(scope)):
         return storage.search(
             db, tenant, query.model_copy(update={"outreach_only": True})
         )
+
+
+@app.post("/v1/demo")
+def demo(request: Request, tenant=Depends(scope)):
+    """Load generated data only into an empty sandbox and verify replay inside the transaction."""
+    if tenant == "sierra":
+        raise HTTPException(403, "Sandbox only")
+    with request.app.state.pool.connection() as db:
+        db.execute("SELECT tenant FROM tenants WHERE tenant=%s FOR UPDATE", (tenant,))
+        if db.execute(
+            "SELECT 1 FROM receipts WHERE tenant=%s LIMIT 1", (tenant,)
+        ).fetchone():
+            raise HTTPException(409, "Use a fresh sandbox")
+        docs = sample()
+        inserted = sum(
+            storage.ingest(db, tenant, "demo", doc)["inserted"] for doc in docs
+        )
+        before = storage.status(db, tenant)
+        for doc in docs:
+            receipt = storage.ingest(db, tenant, "demo", doc)
+            if not receipt["replay"] or receipt["inserted"]:
+                raise RuntimeError
+        if before != storage.status(db, tenant):
+            raise RuntimeError
+        return {"inserted": inserted, "replay_verified": True}
+
+
+@app.post("/v1/bookmarks")
+def save_bookmark(request: Request, query: Lookup, tenant=Depends(scope)):
+    """Return an opaque reference. Keep it in the request body, never in a URL."""
+    with request.app.state.pool.connection() as db:
+        storage.lookup(db, tenant, query.source, query.member_key)
+        ref = digest([tenant, query.source, query.member_key])
+        db.execute(
+            """INSERT INTO bookmarks VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+            (tenant, ref, query.source, query.member_key),
+        )
+        return {"reference": ref}
+
+
+class Bookmark(Model):
+    reference: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+@app.post("/v1/bookmarks/resolve")
+def resolve(request: Request, query: Bookmark, tenant=Depends(scope)):
+    with request.app.state.pool.connection() as db:
+        row = db.execute(
+            "SELECT source,member_key FROM bookmarks WHERE tenant=%s AND reference=%s",
+            (tenant, query.reference),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Bookmark unavailable")
+        return storage.lookup(db, tenant, row["source"], row["member_key"])

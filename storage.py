@@ -9,7 +9,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from merge import day, digest, normalize, reduce_events
+from merge import RISK, day, digest, normalize, reduce_events
 
 
 def start():
@@ -32,6 +32,7 @@ def issue(db, owner):
     db.execute("DELETE FROM sessions WHERE expires<=now()")
     db.execute("DELETE FROM tenants WHERE expires<=now()")
     if not owner:
+        db.execute("SELECT pg_advisory_xact_lock(768311)")
         if (
             db.execute(
                 "SELECT count(*) AS n FROM tenants WHERE expires IS NOT NULL"
@@ -60,7 +61,6 @@ def refresh(db, tenant):
     ).fetchall()
     db.execute("DELETE FROM golden WHERE tenant=%s", (tenant,))
     records, links = [], []
-    from merge import RISK
 
     for aliases, r in reduce_events(events):
         gid = digest(aliases[0])

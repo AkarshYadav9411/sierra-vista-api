@@ -4,47 +4,12 @@ import argparse
 import json
 from math import ceil
 from pathlib import Path
-from secrets import token_hex
 from time import perf_counter
 from urllib.parse import urlparse
 
 import httpx
 
-
-def sample():
-    rows = []
-    for i in range(10):
-        label = token_hex(8)
-        rows.append(
-            dict(
-                member_key=label,
-                first_name=label,
-                last_name=label,
-                birth_year=1970 + i,
-                phone="0" * 10,
-                sex="X",
-                care_manager="test",
-                preferred_language="es",
-                open_gaps=["CBP", "EED"],
-                risk_level="High" if i < 3 else "Low",
-                contact_prefs=dict(phone=True, sms=False, do_not_contact=i == 1),
-            )
-        )
-    return [
-        dict(
-            snapshot_date="2026-01-01", page=1, page_size=25, total_pages=1, data=rows
-        ),
-        dict(
-            data=[
-                dict(
-                    member_key=rows[0]["member_key"],
-                    code="CBP",
-                    service_date="2026-01-02",
-                    received_date="2026-01-03",
-                )
-            ]
-        ),
-    ]
+from sample import sample
 
 
 def exercise(client, docs):
@@ -105,13 +70,17 @@ def verify(url, folder, n):
         assert counts["members"] == (112 if folder else 10)
         assert counts["closed"] == (4 if folder else 1)
         print("Replays and reverse order passed", counts)
-        durations = []
+        durations, server = [], []
         for i in range(n):
             r = records[i % len(records)]
             start = perf_counter()
             response = client.post("/v1/member", json={"member_key": r["member_key"]})
             durations.append((perf_counter() - start) * 1000)
+            if timing := response.headers.get("server-timing"):
+                server.append(float(timing.split("app;dur=")[1].split(",")[0]))
             assert response.raise_for_status().json() == r
+        if len(server) == n:
+            print("Application p95 (ms)", sorted(server)[ceil(0.95 * n) - 1])
         print(
             "Warm sequential lookup p95 (ms)",
             round(sorted(durations)[ceil(0.95 * n) - 1], 2),

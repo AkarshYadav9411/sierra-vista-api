@@ -29,3 +29,8 @@ CREATE TABLE IF NOT EXISTS aliases (
   PRIMARY KEY (tenant,source,member_key),
   FOREIGN KEY (tenant,gid) REFERENCES golden ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS bookmarks (
+  tenant text REFERENCES tenants ON DELETE CASCADE, reference text,
+  source text NOT NULL, member_key text NOT NULL,
+  PRIMARY KEY (tenant,reference)
+);
