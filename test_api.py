@@ -418,3 +418,26 @@ def test_today_example(api, auth):
     assert status(api, auth)["eligible"] == 24
     assert len(calls(api, auth)) == 20
     assert api.post(TODAY + "/example", headers=auth, json={}).status_code == 409
+
+
+def test_persistent_flags_require_owner_key(api, monkeypatch):
+    key = secrets.token_urlsafe(24)
+    monkeypatch.setenv("API_KEY", key)
+    session = api.post("/v1/session", headers={"X-API-Key": key}).json()
+    headers = {"Authorization": "Bearer " + session["access_token"]}
+    assert (
+        api.post(SETTINGS, headers=headers, json={"today_enabled": False}).status_code
+        == 403
+    )
+    assert api.post(TODAY + "/example", headers=headers, json={}).status_code == 403
+
+
+def test_today_replay_and_reverse_order(api, auth):
+    a, b = member(), member()
+    first, second = page(a, b), page(dict(a, risk_level="Low"), day="15")
+    reverse = login(api)
+    for h, docs in [(auth, [first, second]), (reverse, [second, first])]:
+        for doc in docs:
+            send(api, h, doc)
+            assert send(api, h, doc)["replay"]
+    assert calls(api, auth) == calls(api, reverse)

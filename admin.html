@@ -17,15 +17,54 @@ input{max-width:100%}#cards{display:grid;grid-template-columns:repeat(auto-fit,m
 article{background:white;padding:16px;border-radius:10px;border:1px solid #d6e1df;font-size:14px;color:#405969}
 b{display:block;font-size:32px;color:#123a43}h2{margin:0;font-size:22px}
 #message{color:#006654;font-weight:600}footer{font-size:14px;color:#48606b}
+#today{padding:0;overflow:hidden;scroll-margin-top:20px}
+#today .row{padding:20px 24px}
+#today h2{font-size:32px;letter-spacing:-1px;line-height:1.2;margin:4px 0}
+#today p{margin:4px 0;font-size:14px}
+.controls{background:#edf7f4;border-block:1px solid #d4e7e1;font-size:14px}
+.controls label{display:inline-flex;gap:8px;align-items:center;cursor:pointer;font-weight:600}
+.controls input{width:18px;height:18px;margin:0;accent-color:#006654}
+#todayInfo{padding:16px 24px;color:#405969;font-size:14px}
+.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}
+th,td{border-top:1px solid #e0eae7;padding:13px 14px;white-space:nowrap}
+th{color:#47626b;font-size:12px;background:#f8fbfa}
+td:first-child,th:first-child{padding-left:24px;color:#527178}
+td:last-child,td:nth-child(2){font-weight:650}
+td:last-child{color:#006654;font-size:16px}
+tr:hover td{background:#f6faf9}
+.boost{background:#daf5e6;color:#00654b;border-radius:6px;padding:3px 8px;font-weight:600}
+body.focusToday main{display:flex;flex-direction:column}
+body.focusToday #today{order:-1;margin:0 0 32px}
+#today [hidden]{display:none}
+@media(max-width:650px){nav a{margin:0 12px 0 0}#today .row{padding:16px}main{padding:20px 0}td,th{padding:10px}}
 </style>
-<header><nav><strong>Sierra Vista</strong><div><a href="/health">Health</a><a href="/ready">Readiness</a><a href="/docs">API docs ↗</a></div></nav></header>
+<header><nav><strong>Sierra Vista</strong><div><a href="#today">Today's 20</a><a href="#admin">Admin</a><a href="/health">Health</a><a href="/ready">Readiness</a><a href="/docs">API docs ↗</a></div></nav></header>
 <main>
-<small>DATA PLATFORM &nbsp; / &nbsp; ADMIN</small>
+<small id="admin">DATA PLATFORM &nbsp; / &nbsp; ADMIN</small>
 <h1>Ingestion status</h1>
 <p>Each sandbox is isolated. Use synthetic files only. Sessions expire after 15 minutes.</p>
 <div class="row"><div id="message" role="status">Start a sandbox to view its counts.</div>
 <button id="start">Start sandbox</button></div>
 <div id="cards"></div>
+<section id="today" hidden>
+<div class="row">
+<div><small>CARE MANAGEMENT &nbsp; / &nbsp; CALL QUEUE</small>
+<h2>Today's 20</h2>
+<p id="queueDate">The first 20 eligible calls, ranked for today in Pacific time.</p></div>
+<button id="example">Try 25 sample records</button>
+</div>
+<div class="row controls" id="controls" hidden>
+<label><input type="checkbox" id="today_enabled">Today's 20</label>
+<label><input type="checkbox" id="boost_enabled">Deadline boost (+8)</label>
+<button class="alt" id="reloadQueue">Refresh list</button>
+</div>
+<div id="todayInfo" role="status">Try a new sandbox with synthetic records, or import files below. Sessions expire after 15 minutes.</div>
+<div class="scroll" id="results" hidden>
+<table aria-label="Today's priority calls">
+<thead><tr><th>Rank</th><th>Member</th><th>Risk</th><th>Open gaps</th><th>Language</th><th>Deadline</th><th>Base</th><th>Boost</th><th>Priority</th></tr></thead>
+<tbody id="queue"></tbody></table>
+</div>
+</section>
 <section><h2>Try a generated batch</h2><p>Run a self-contained replay check with ten generated records and a claim. This opens a fresh sandbox.</p>
 <button class="alt" id="demo">Run demo</button> <output id="demoResult"></output></section>
 <section>
@@ -40,6 +79,16 @@ b{display:block;font-size:32px;color:#123a43}h2{margin:0;font-size:22px}
 <script>
 const el=id=>document.getElementById(id);
 let token='',timer;
+function selectView(){
+ const show=location.hash==='#today'||(location.pathname==='/today'&&location.hash!=='#admin');
+ document.body.classList.toggle('focusToday',show);
+ document.title=(show?"Today's 20":"Ingestion status")+' | Sierra Vista';
+ el('today').hidden=!show;
+ if(!show)clearQueue('Open the queue to refresh.');
+ else if(token)el('reloadQueue').click();
+ else clearQueue('Try a new sandbox with synthetic records, or import files below. Sessions expire after 15 minutes.');
+ if(location.hash==='#today')window.scrollTo(0,0);
+}
 const labels={source_keys:'Source keys',members:'Golden records',claims:'Claims',eligible:'Outreach eligible',closed:'Gaps closed',review:'Needs review',rejected:'Rejected rows',unmatched_claims:'Unlinked claims'};
 function cards(data={}){
  el('cards').replaceChildren(...Object.entries(labels).map(([k,label])=>{
@@ -48,36 +97,90 @@ function cards(data={}){
 }
 cards();
 function reset(){
+ clearQueue('Session expired. Start a new sandbox.');
+ el('controls').hidden=true;
  token='';cards();el('report').textContent='';el('files').value='';
  el('last').textContent='No active session';el('upload').disabled=el('refresh').disabled=true;
  el('message').textContent='Session expired. Start a new sandbox.';
 }
 async function api(path,body){
- const headers=token?{Authorization:'Bearer '+token}:{};
+ const current=token;
+ const headers=current?{Authorization:'Bearer '+current}:{};
  if(body)headers['Content-Type']='application/json';
- const r=await fetch('/v1/'+path,{headers,method:path==='status'?'GET':'POST',body});
+ const method=path==='status'||(path==='today/settings'&&!body)?'GET':'POST';
+ const r=await fetch('/v1/'+path,{headers,method,body});
+ if(current!==token)throw Error('Session changed. Please refresh.');
  if(r.status===401)reset();
  if(!r.ok)throw Error('Request failed ('+r.status+'). Check the export format and session.');
- return r.json()
+ const data=await r.json();
+ if(current!==token)throw Error('Session changed. Please refresh.');
+ return data
+}
+function clearQueue(message){
+ el('queue').replaceChildren();el('results').hidden=true;
+ el('todayInfo').textContent=message;
+ el('queueDate').textContent='The first 20 eligible calls, ranked for today in Pacific time.';
+}
+async function showQueue(change){
+ clearQueue('Checking the call list…');
+ const flags=await api('today/settings',change&&JSON.stringify(change));
+ if(el('today').hidden)return;
+ el('controls').hidden=false;
+ for(const id of ['today_enabled','boost_enabled'])el(id).checked=flags[id];
+ if(!flags.today_enabled){
+  clearQueue("Today's 20 is off for this sandbox. The original outreach list is unchanged.");
+  return;
+ }
+ const data=await api('today','{}');
+ if(el('today').hidden)return;
+ el('queueDate').textContent=data.as_of+' · Pacific time · '+data.members.length+' calls';
+ el('todayInfo').textContent=!data.members.length?'No eligible calls. Import files or try the sample.':
+  data.boost_enabled?'Each member gets 8 extra points once if the measure year ends in 0–29 days.':'Deadline boost is off. Showing the original priority order.';
+ data.members.forEach(({member,base_score,deadline,deadline_boost,priority},i)=>{
+  const tr=el('queue').insertRow();
+  const name=[member.first_name,member.last_name].filter(Boolean).join(' ');
+  for(const value of [i+1,name,member.risk_level,member.open_gaps.join(' · '),member.preferred_language,deadline,base_score]){
+   tr.insertCell().textContent=value??'—';
+  }
+  const boost=document.createElement('span');
+  if(deadline_boost)boost.className='boost';
+  boost.textContent=deadline_boost?'+'+deadline_boost:'—';
+  tr.insertCell().append(boost);tr.insertCell().textContent=priority;
+ });
+ el('results').hidden=!data.members.length;
+}
+async function loadQueue(change){
+ try{await showQueue(change)}
+ catch(e){clearQueue(e.message);throw e}
 }
 async function refresh(){
+ clearQueue('Refreshing…');
  const s=await api('status');cards(s);
- el('last').textContent='Last ingest · '+(s.last_ingest?new Date(s.last_ingest).toLocaleString():'No imports yet')+'   |   Latest snapshot · '+(s.latest_snapshot||'—')
+ el('last').textContent='Last ingest · '+(s.last_ingest?new Date(s.last_ingest).toLocaleString():'No imports yet')+'   |   Latest snapshot · '+(s.latest_snapshot||'—');
+ if(!el('today').hidden)await loadQueue()
 }
 function action(id,fn){el(id).onclick=async()=>{
- for(const b of document.querySelectorAll('button'))b.disabled=true;
- try{await fn()}catch(e){el('message').textContent=e.message}
- finally{el('start').disabled=el('demo').disabled=false;el('refresh').disabled=el('upload').disabled=!token}
+ for(const b of document.querySelectorAll('button,#controls input'))b.disabled=true;
+ try{await fn()}catch(e){el('message').textContent=e.message;if(id==='example')clearQueue(e.message)}
+ finally{
+  for(const b of document.querySelectorAll('button,#controls input'))b.disabled=false;
+  el('refresh').disabled=el('upload').disabled=!token;
+ }
 }}
-async function start(){
+async function start(withRefresh=true){
+ clearQueue('Opening a fresh sandbox…');el('controls').hidden=true;
  el('demoResult').textContent='';
  const s=await api('session');clearTimeout(timer);token=s.access_token;timer=setTimeout(reset,s.expires_in*1000);
  el('start').textContent='New sandbox';el('report').textContent='';
- el('message').textContent='Active until '+new Date(Date.now()+s.expires_in*1000).toLocaleTimeString();await refresh()
+ el('message').textContent='Active until '+new Date(Date.now()+s.expires_in*1000).toLocaleTimeString();
+ if(withRefresh)await refresh()
 }
+action('example',async()=>{await start(false);await api('today/example','{}');await refresh()});
+for(const id of ['today_enabled','boost_enabled'])action(id,()=>loadQueue({[id]:el(id).checked}));
+action('reloadQueue',()=>loadQueue());
 action('start',start);
 action('demo',async()=>{
- await start();
+ await start(false);
  const result=await api('demo','{}');
  await refresh();
  el('demoResult').textContent='Replay verified · '+result.inserted+' events inserted · 0 added on replay';
@@ -86,11 +189,14 @@ action('refresh',refresh);
 action('upload',async()=>{
  let count=0,inserted=0,replays=0,rejected=0;
  if(!el('files').files.length)throw Error('Select JSON files first.');
+ clearQueue('Import in progress. Refresh status after the import.');
  for(const f of el('files').files){
  const r=await api('ingest',f);count++;inserted+=r.inserted;replays+=Number(r.replay);rejected+=r.rejected_rows.length;
  el('report').textContent=count+' files · '+inserted+' new events · '+replays+' replays · '+rejected+' rejected rows';
  }
  await refresh()
 });
+window.addEventListener('hashchange',selectView);
+selectView();
 </script>
 </html>

@@ -4,7 +4,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -199,13 +199,16 @@ def outreach(request: Request, query: Search, tenant=Depends(scope)):
         )
 
 
+ScopedTenant = Annotated[str, Depends(scope)]
+
+
 class TodaySettings(Model):
     today_enabled: bool | None = None
     boost_enabled: bool | None = None
 
 
 @app.get("/v1/today/settings")
-def today_settings(request: Request, tenant=Depends(scope)):
+def today_settings(request: Request, tenant: ScopedTenant):
     with request.app.state.pool.connection() as db:
         return storage.today_settings(db, tenant)
 
@@ -214,7 +217,7 @@ def today_settings(request: Request, tenant=Depends(scope)):
 def configure_today(
     request: Request,
     settings: TodaySettings,
-    tenant=Depends(scope),
+    tenant: ScopedTenant,
     x_api_key: str | None = Header(None),
 ):
     """Update one or both switches for this tenant. Persistent changes need the server key."""
@@ -233,14 +236,14 @@ def configure_today(
 
 
 @app.post("/v1/today")
-def today(request: Request, query: Filters = Filters(), tenant=Depends(scope)):
+def today(request: Request, tenant: ScopedTenant, query: Filters | None = None):
     """Top 20 eligible calls by Pacific date, with +8 at 0–29 days to year-end."""
     with request.app.state.pool.connection() as db:
-        return storage.today(db, tenant, query)
+        return storage.today(db, tenant, query or Filters())
 
 
 @app.post("/v1/today/example")
-def today_example(request: Request, tenant=Depends(scope)):
+def today_example(request: Request, tenant: ScopedTenant):
     """Generate a full queue in an empty sandbox only."""
     if tenant == "sierra":
         raise HTTPException(403, "Sandbox only")

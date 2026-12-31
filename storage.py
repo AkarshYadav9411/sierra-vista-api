@@ -307,13 +307,13 @@ def today(db, tenant, query):
            FROM weighted
            ORDER BY priority DESC, base_score DESC, last_contact ASC NULLS FIRST, gid
            LIMIT 20""",
-        dict(
-            tenant=tenant,
-            manager=query.care_manager,
-            gap=query.open_gap,
-            boost=settings["boost_enabled"],
-            day=day,
-        ),
+        {
+            "tenant": tenant,
+            "manager": query.care_manager,
+            "gap": query.open_gap,
+            "boost": settings["boost_enabled"],
+            "day": day,
+        },
     ).fetchall()
     return dict(as_of=day, members=rows, **settings)
 
