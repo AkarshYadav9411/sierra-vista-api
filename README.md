@@ -4,13 +4,21 @@
 
 FastAPI accepts incremental JSON exports and builds a tenant-specific member record from multiple source keys. PostgreSQL stores the event history, current records, aliases and import receipts. This evaluation deployment is for synthetic input only.
 
+## Why these choices
+
+A member page has a snapshot date, but individual rows have no update timestamp. The importer reads the date once and uses Pydantic to validate each row independently, so one bad record does not stop the rest of the page. FastAPI uses the same validation library for API inputs and generates interactive docs that reviewers can use without a separate client.
+
+PostgreSQL lets the service save incoming events, rebuild the current records and write the import receipt in one transaction. If the rebuild fails, a retry can safely start over. The trade-off is that a large import makes other writers for that tenant wait.
+
+On a shared workstation, a bookmarked member should still require a fresh sign-in after the session expires. An opaque bearer token maps to a tenant on the server for 15 minutes. The browser keeps it in memory and the database stores only its digest. This adds a database read per request. The demo isolates sandbox users, but a production deployment would also need individual staff accounts and role checks.
+
 ## Verify in a browser
 
 1. Open the [admin page](https://sierra-vista-api.onrender.com/) and choose **Run demo**. A fresh sandbox generates ten members and one claim. Expect nine eligible members, one closed gap and zero additional events on replay. The free instance may need time to wake up.
-2. For the assignment files, use a **new sandbox**. Select all five member pages, recent claims and metadata together. Click **Import files**, then import the same selection again. The second pass should add zero events. Keep the supplied files local when using the local verification command below.
+2. To check the assignment files locally, open the local admin page after setup and click **Start sandbox**. Select all five member pages, recent claims and metadata together. Click **Import files**, then import the same selection again. The second pass should add zero events.
 3. To test the API directly, open **API docs**, execute POST `/v1/session` with the optional key omitted, then paste the returned access token into **Authorize**. This is a separate empty sandbox. Execute POST `/v1/demo` with an empty object and POST `/v1/search` with `{}`. Use a returned source and member_key in the **body** of POST `/v1/member`.
 
-No sign-in is needed to create an isolated 15-minute sandbox. Reopening the page creates no access to earlier sessions. Each sandbox allows up to 80 receipts and 2,000 input events. Expired sandbox data is removed when another session opens. Never use real personal information.
+No sign-in is needed to create an isolated 15-minute sandbox. Reopening the page creates no access to earlier sessions. Each sandbox allows up to 80 receipts and 2,000 input events. At 100 active sandboxes, new sandbox requests return HTTP 429 until a session expires. Repeated test runs can reach this limit, so use a disposable test database. Never use real personal information.
 
 ## Run locally
 
@@ -95,4 +103,4 @@ PostgreSQL gives transactional uniqueness, constraints and indexed lookups. It c
 
 ## AI usage note
 
-I used ChatGPT to structure the kickoff and Codex to inspect the exports, implement the service, write tests and documentation, deploy it and run verification. The initial AI prototype expected flat rows with a due date. Validation failed on the first official member record, so Codex replaced that parser with the paginated contract and used snapshot dates. I supplied the kickoff decisions, including PostgreSQL, consent safeguards and the scope of deferred work, and authorized a separate public repository. Codex performed the implementation and measurements.
+I used ChatGPT to structure the kickoff questions. I supplied the stakeholder requirements, chose PostgreSQL and set the consent rules and scope for v1. Codex inspected the exports, implemented the backend, wrote the tests and documentation, deployed the service and measured performance. The first AI-generated parser expected flat rows with a due date. It failed on the first supplied member record. Codex replaced it with a parser that reads the paginated response and uses the page's snapshot date.
