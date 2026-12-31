@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sierra Vista | Ingestion status</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.55 system-ui,sans-serif;color:#172e3a;background:#f2f6f5}
+main,nav{width:min(94%,1020px);margin:auto}header{background:#102e39;color:white}
+nav,.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;padding:20px 0}
+nav strong{font-size:20px;letter-spacing:-.5px}a{color:inherit;text-underline-offset:4px}nav a{margin-left:16px;color:#aeefdc}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.12;margin:12px 0;letter-spacing:-1.6px}
+small{font-size:12px;letter-spacing:1.6px;font-weight:bold;color:#006c5b}
+main{padding:36px 0}p{color:#506474;margin:8px 0 18px}section{background:white;border:1px solid #d6e1df;border-radius:14px;padding:24px;margin:18px 0}
+button,input::file-selector-button{font:inherit;border:none;border-radius:8px;padding:11px 18px;background:#006654;color:white;cursor:pointer;font-weight:600}
+button:disabled{opacity:.45;cursor:default}button.alt,input::file-selector-button{background:#e3f3ee;color:#10554a}
+input{max-width:100%}#cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px}
+article{background:white;padding:16px;border-radius:10px;border:1px solid #d6e1df;font-size:14px;color:#405969}
+b{display:block;font-size:32px;color:#123a43}h2{margin:0;font-size:22px}
+#message{color:#006654;font-weight:600}footer{font-size:14px;color:#48606b}
+</style>
+<header><nav><strong>Sierra Vista</strong><div><a href="/health">Health</a><a href="/ready">Readiness</a><a href="/docs">API docs ↗</a></div></nav></header>
+<main>
+<small>DATA PLATFORM &nbsp; / &nbsp; ADMIN</small>
+<h1>Ingestion status</h1>
+<p>Each sandbox is isolated. Use synthetic files only. Sessions expire after 15 minutes.</p>
+<div class="row"><div id="message" role="status">Start a sandbox to view its counts.</div>
+<button id="start">Start sandbox</button></div>
+<div id="cards"></div>
+<section>
+<h2>Import vendor exports</h2>
+<p>Select the five member pages, recent claims and metadata together, or test individual files. Repeating a file returns its saved receipt.</p>
+<div class="row"><input aria-label="JSON exports" type="file" id="files" accept=".json" multiple><button id="upload" disabled>Import files</button></div>
+<output id="report"></output>
+</section>
+<div class="row"><footer id="last">Last ingest · No imports yet</footer><button class="alt" id="refresh" disabled>Refresh status</button></div>
+<footer>Use the same tab for this sandbox. Reloading clears your session from this page. For API access, create a session in <a href="/docs">Swagger</a>.</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+let token='',timer;
+const labels={source_keys:'Source keys',members:'Golden records',claims:'Claims',eligible:'Outreach eligible',closed:'Gaps closed',review:'Needs review',rejected:'Rejected rows',unmatched_claims:'Unlinked claims'};
+function cards(data={}){
+ el('cards').replaceChildren(...Object.entries(labels).map(([k,label])=>{
+ const box=document.createElement('article'),value=document.createElement('b');
+ value.textContent=data[k]??'—';box.append(label,value);return box}));
+}
+cards();
+function reset(){
+ token='';cards();el('report').textContent='';el('files').value='';
+ el('last').textContent='No active session';el('upload').disabled=el('refresh').disabled=true;
+ el('message').textContent='Session expired. Start a new sandbox.';
+}
+async function api(path,body){
+ const headers=token?{Authorization:'Bearer '+token}:{};
+ if(body)headers['Content-Type']='application/json';
+ const r=await fetch('/v1/'+path,{headers,method:path==='status'?'GET':'POST',body});
+ if(r.status===401)reset();
+ if(!r.ok)throw Error('Request failed ('+r.status+'). Check the export format and session.');
+ return r.json()
+}
+async function refresh(){
+ const s=await api('status');cards(s);
+ el('last').textContent='Last ingest · '+(s.last_ingest?new Date(s.last_ingest).toLocaleString():'No imports yet')+'   |   Latest snapshot · '+(s.latest_snapshot||'—')
+}
+function action(id,fn){el(id).onclick=async()=>{
+ for(const b of document.querySelectorAll('button'))b.disabled=true;
+ try{await fn()}catch(e){el('message').textContent=e.message}
+ finally{el('start').disabled=false;el('refresh').disabled=el('upload').disabled=!token}
+}}
+action('start',async()=>{
+ const s=await api('session');clearTimeout(timer);token=s.access_token;timer=setTimeout(reset,s.expires_in*1000);
+ el('start').textContent='New sandbox';el('report').textContent='';
+ el('message').textContent='Active until '+new Date(Date.now()+s.expires_in*1000).toLocaleTimeString();await refresh()
+});
+action('refresh',refresh);
+action('upload',async()=>{
+ let count=0,inserted=0,replays=0,rejected=0;
+ if(!el('files').files.length)throw Error('Select JSON files first.');
+ for(const f of el('files').files){
+ const r=await api('ingest',f);count++;inserted+=r.inserted;replays+=Number(r.replay);rejected+=r.rejected_rows.length;
+ el('report').textContent=count+' files · '+inserted+' new events · '+replays+' replays · '+rejected+' rejected rows';
+ }
+ await refresh()
+});
+</script>
+</html>
