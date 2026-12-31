@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
+from pydantic import ValidationError
 
 from merge import RISK, day, digest, normalize, reduce_events
 
@@ -153,12 +154,17 @@ def ingest(db, tenant, source, doc, outcome=False):
             > 2000
         ):
             raise HTTPException(429, "Sandbox row quota reached")
-    errors, valid = [], []
+    errors, valid, reasons = [], [], []
     for i, raw in enumerate(rows, 1):
         try:
             timestamp, row = normalize(kind, raw, snapshot)
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError) as exc:
             errors.append(i)
+            reasons.append(
+                "schema"
+                if isinstance(exc, ValidationError)
+                else "invalid_time_or_empty_row"
+            )
             continue
         valid.append(
             (
@@ -197,6 +203,8 @@ def ingest(db, tenant, source, doc, outcome=False):
         inserted=inserted,
         duplicates=len(valid) - inserted,
         rejected_rows=errors,
+        rejection_types=reasons,
+        receipt=batch,
         replay=False,
     )
     db.execute("INSERT INTO receipts VALUES (%s,%s,%s)", (tenant, batch, Jsonb(report)))

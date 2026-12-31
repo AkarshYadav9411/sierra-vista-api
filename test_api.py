@@ -256,3 +256,54 @@ def test_demo(api, auth):
     assert (
         api.post("/v1/ingest", headers=auth, content=b"x" * 1048577).status_code == 413
     )
+
+
+def test_observability_is_scoped(api, auth):
+    other = login(api)
+    a = member()
+    result = send(api, auth, page(a, None))
+    report = api.get("/v1/rejections", headers=auth).json()
+    assert report[0]["receipt"] == result["receipt"] and report[0]["rows"] == [2]
+    assert api.get("/v1/rejections", headers=other).json() == []
+    q = {"member_key": a["member_key"]}
+    assert api.post("/v1/history", json=q, headers=other).status_code == 404
+    assert len(api.post("/v1/history", json=q, headers=auth).json()) == 1
+    assert "sierra_members 1" in api.get("/metrics", headers=auth).text
+    assert api.get("/metrics").status_code == 401
+
+
+def test_blocked_outcome_and_shared_phone(api, auth):
+    blocked = member(contact_prefs={"phone": True, "do_not_contact": True})
+    send(api, auth, page(blocked, member()))
+    assert status(api, auth)["members"] == 2
+    data = dict(
+        member_key=blocked["member_key"],
+        last_contact_at="2026-04-12T10:00:00Z",
+        last_contact_outcome="test",
+    )
+    assert api.post("/v1/outcomes", json=data, headers=auth).status_code == 409
+    assert len(search(api, auth)) == 1
+
+
+def test_transaction_failure_rolls_back(api, auth, monkeypatch):
+    import storage
+
+    doc = page(member())
+
+    def fail(*args):
+        raise RuntimeError("transaction test")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "refresh", fail)
+        assert api.post("/v1/ingest", headers=auth, json=doc).status_code == 503
+    assert status(api, auth)["last_ingest"] is None
+    assert send(api, auth, doc)["inserted"] == 1
+
+
+def test_conflicting_channel_permissions(api, auth):
+    m = member()
+    send(api, auth, page(m))
+    send(api, auth, page(dict(m, contact_prefs={"phone": False}), day="03"))
+    send(api, auth, page(m, day="04"))
+    assert not read(api, auth, m).json()["contact_prefs"]["phone"]
+    assert not search(api, auth)

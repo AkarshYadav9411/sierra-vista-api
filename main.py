@@ -8,7 +8,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
@@ -61,6 +61,7 @@ async def audit(request: Request, call_next):
         f"app;dur={1000 * (time.perf_counter() - start):.2f}"
     )
     response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     route = getattr(request.scope.get("route"), "name", "unknown")
@@ -246,3 +247,45 @@ def resolve(request: Request, query: Bookmark, tenant=Depends(scope)):
         if not row:
             raise HTTPException(404, "Bookmark unavailable")
         return storage.lookup(db, tenant, row["source"], row["member_key"])
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+def metrics(request: Request, tenant=Depends(scope)):
+    """Tenant-local gauges only. No per-member labels."""
+    with request.app.state.pool.connection() as db:
+        counts = storage.status(db, tenant)
+    return "".join(
+        f"# TYPE sierra_{k} gauge\nsierra_{k} {int(v)}\n"
+        for k, v in counts.items()
+        if k not in {"last_ingest", "latest_snapshot"}
+    )
+
+
+@app.get("/v1/rejections")
+def rejections(request: Request, tenant=Depends(scope)):
+    """File digests and rejected row positions. Repair the original locally before resending."""
+    with request.app.state.pool.connection() as db:
+        return db.execute(
+            """SELECT digest AS receipt, report->>'kind' AS kind,
+                    report->'rejected_rows' AS rows, report->'rejection_types' AS reasons
+                    FROM receipts WHERE tenant=%s AND jsonb_array_length(report->'rejected_rows')>0
+                    ORDER BY digest LIMIT 80""",
+            (tenant,),
+        ).fetchall()
+
+
+@app.post("/v1/history")
+def history(request: Request, query: Lookup, tenant=Depends(scope)):
+    """Event provenance across current aliases without returning original payloads."""
+    with request.app.state.pool.connection() as db:
+        rows = db.execute(
+            """SELECT e.kind,e.source,e.event_time FROM aliases a
+           JOIN aliases linked ON a.tenant=linked.tenant AND a.gid=linked.gid
+           JOIN events e ON (e.tenant,e.source,e.member_key)=(linked.tenant,linked.source,linked.member_key)
+           WHERE a.tenant=%s AND a.source=%s AND a.member_key=%s
+           ORDER BY e.event_time DESC,e.fingerprint LIMIT 100""",
+            (tenant, query.source, query.member_key),
+        ).fetchall()
+        if not rows:
+            raise HTTPException(404, "Member unavailable")
+        return rows
